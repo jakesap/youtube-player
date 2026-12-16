@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import vm from "node:vm";
 import {
   watchURL,
-  streamType,
   taps,
   monitor,
   webFullscreen,
@@ -57,21 +56,8 @@ test("intercept a nested thumbnail tap and send the watch URL", () => {
   assert.ok(stopped);
 });
 
-test("only allow HTTPS HLS playlists from the YouTube CDN", () => {
-  assert.equal(
-    streamType("https://r1.googlevideo.com/videoplayback"),
-    undefined,
-  );
-  assert.equal(
-    streamType("https://manifest.googlevideo.com/api/manifest/hls_playlist/a"),
-    "hls",
-  );
-  assert.equal(streamType("https://googlevideo.com.example.org/x.m3u8"), undefined);
-  assert.equal(streamType("http://r1.googlevideo.com/x.m3u8"), undefined);
-});
-
 for (const hlsManifestUrl of [undefined, "https://manifest.googlevideo.com/master.m3u8"]) {
-  test(hlsManifestUrl ? "offer HLS once" : "leave fixed MP4s to YouTube even with a combined 360p stream", () => {
+  test(hlsManifestUrl ? "keep HLS in the watch page without offering a second stream" : "leave fixed MP4s to YouTube even with a combined 360p stream", () => {
     const messages = [];
     let tick;
     const events = {};
@@ -124,9 +110,8 @@ for (const hlsManifestUrl of [undefined, "https://manifest.googlevideo.com/maste
     assert.equal(video.volume, 0.35);
     video.paused = true;
     tick();
-    assert.equal(messages[0].url, hlsManifestUrl);
+    assert.ok(messages.every(m => !("url" in m)));
     assert.equal(messages[0].title, "Sample");
-    assert.ok(messages.slice(1).every(m => !m.url));
     assert.equal(messages.at(-1).playing, false);
   });
 }
@@ -210,7 +195,7 @@ test("fullscreen reports playback, buffering and progress for the custom scrubbe
     captions: false,
     waiting: false,
   });
-  window.reelNative = true;
+  window.reelStage = null;
   tick();
   assert.equal(data.length, 2);
 });

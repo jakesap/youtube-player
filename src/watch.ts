@@ -19,26 +19,6 @@ export function watchURL(value: string) {
   }
 }
 
-export function streamType(value: unknown) {
-  if (typeof value !== "string") return;
-  try {
-    const url = new URL(value);
-    if (
-      url.protocol !== "https:" ||
-      !url.hostname.endsWith(".googlevideo.com") ||
-      url.username ||
-      url.password ||
-      url.port
-    )
-      return;
-    return url.pathname.includes("/hls") || url.pathname.endsWith(".m3u8")
-      ? "hls"
-      : undefined;
-  } catch {
-    return;
-  }
-}
-
 // YouTube often handles taps in its own router before WKNavigationDelegate.
 export const taps = `
 if(window === top && /(^|\\.)youtube\\.com$/.test(location.hostname)){
@@ -53,11 +33,10 @@ if(window === top && /(^|\\.)youtube\\.com$/.test(location.hostname)){
 }
 true;`;
 
-// Keep the watch page active for comments, recommendations and protected media.
-// Fixed-resolution MP4s can cap playback at 360p and compete with the page for bandwidth.
+// Keep one media source in the watch page, including for HLS and fullscreen.
 export const monitor = `
 if(window===top && location.pathname==='/watch' && /(^|\\.)youtube\\.com$/.test(location.hostname)){
- let offered=false, previous='',previousTitle='';
+ let previous='',previousTitle='';
  document.addEventListener('click',e=>{
    if(!e.target?.closest?.('.ytp-fullscreen-button,ytm-fullscreen-button-renderer,.fullscreen-icon'))return;
    e.preventDefault();
@@ -67,17 +46,14 @@ if(window===top && location.pathname==='/watch' && /(^|\\.)youtube\\.com$/.test(
  let current, bounds, frame=0;
  window.reelVideo=()=>current?.isConnected ? current :
    (current=document.querySelector('#movie_player video')||document.querySelector('video'));
- document.addEventListener('play',e=>{
-   if(window.reelNative && e.target instanceof HTMLMediaElement)e.target.pause()
- },true);
  function update(){
    const video=window.reelVideo();
    if(!video)return;
-   if(!window.reelNative && !video.closest('.ad-showing,.ad-interrupting')){
+   if(!video.closest('.ad-showing,.ad-interrupting')){
      if(video.muted)video.muted=false;
      if(video.volume===0)video.volume=1;
    }
-   if(window.reelStage && !window.reelNative && document.documentElement?.hasAttribute('data-reel-controls')!==false){
+   if(window.reelStage && document.documentElement?.hasAttribute('data-reel-controls')!==false){
      const cc=document.querySelector('.ytp-subtitles-button');
      const end=video.buffered?.length ? video.buffered.end(video.buffered.length-1) : 0;
      window.ReactNativeWebView.postMessage('clock:'+JSON.stringify({
@@ -86,8 +62,6 @@ if(window===top && location.pathname==='/watch' && /(^|\\.)youtube\\.com$/.test(
        waiting:video.readyState<3&&!video.paused
      }));
    }
-   const response=window.ytInitialPlayerResponse;
-   const streams=response?.streamingData;
    if(!bounds){
      const element=video.closest('#movie_player')||video;
      const rect=element.getBoundingClientRect();
@@ -103,10 +77,6 @@ if(window===top && location.pathname==='/watch' && /(^|\\.)youtube\\.com$/.test(
    previousTitle=document.title;
    const state={playing:!video.paused,title:document.title.replace(/ - YouTube$/,''),
      y:Math.round(rect.y),height:Math.round(rect.height),width:innerWidth};
-   if(!offered && streams && !new URL(location.href).searchParams.has('list')){
-     offered=true;
-     state.url=streams.hlsManifestUrl;
-   }
    const msg=JSON.stringify(state);
    if(previous!==msg){
      previous=msg;
@@ -127,18 +97,15 @@ if(window===top && location.pathname==='/watch' && /(^|\\.)youtube\\.com$/.test(
      else update();
    },true);
  }
- document.addEventListener('scroll',()=>{
-   if(window.reelNative&&!window.reelStage)layout();
- },{passive:true,capture:true});
  document.addEventListener('scrollend',layout,true);
  window.reelLayout=layout;
  window.reelRefresh=update;
  // A low frequency check catches late metadata and replacement media elements.
  setInterval(()=>{
-   if(!current?.isConnected||!bounds||!offered||document.title!==previousTitle)update();
+   if(!current?.isConnected||!bounds||document.title!==previousTitle)update();
  },1500);
  document.addEventListener('timeupdate',()=>{
-   if(window.reelStage&&!window.reelNative&&document.documentElement.hasAttribute('data-reel-controls'))update();
+   if(window.reelStage&&document.documentElement.hasAttribute('data-reel-controls'))update();
  },true);
 }
 true;`;

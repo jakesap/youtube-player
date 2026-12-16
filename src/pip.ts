@@ -6,13 +6,10 @@ if(window===top && /(^|\\.)youtube\\.com$/.test(location.hostname)){
  const floating=v=>v.webkitPresentationMode===mode||document.pictureInPictureElement===v;
  let inactive=false, session=null, interrupted=null, audible=null;
  const report=(auto,status)=>window.ReactNativeWebView.postMessage('pip:'+(auto?'auto ':'manual ')+status);
- const video=()=>{
-   if(window.reelNative)return;
-   return window.reelVideo?.();
- };
+ const video=()=>window.reelVideo?.();
  function prepare(e){
    const v=e.target;
-   if(v.tagName!=='VIDEO'||window.reelNative)return;
+   if(v.tagName!=='VIDEO')return;
    if(v.paused||v.muted||!v.volume){
      if(v===audible)audible=null;
      return;
@@ -107,7 +104,7 @@ if(window===top && /(^|\\.)youtube\\.com$/.test(location.hostname)){
    const prior=interrupted;
    interrupted=null;
    if(prior&&!session&&Date.now()-prior.start<1800&&prior.v.isConnected&&
-      !prior.v.ended&&!window.reelNative&&!floating(prior.v)){
+      !prior.v.ended&&!floating(prior.v)){
      begin(prior.v,true,true);
      return;
    }

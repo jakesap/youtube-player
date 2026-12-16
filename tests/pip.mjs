@@ -59,7 +59,7 @@ test("PiP is confirmed only on actual presentation and duplicate requests are su
     "pip:auto entered",
   ]);
 });
-test("skip paused, ended, unready, native and already floating videos", () => {
+test("skip paused, ended, unready and already floating videos", () => {
   for (const state of [
     { paused: true },
     { ended: true },
@@ -70,10 +70,6 @@ test("skip paused, ended, unready, native and already floating videos", () => {
     leave();
     assert.ok(!calls.includes("picture-in-picture"));
   }
-  const { window, calls, leave } = setup();
-  window.reelNative = true;
-  leave();
-  assert.deepEqual(calls, []);
 });
 test("never auto-float Shorts or feed previews", () => {
   for (const path of ["/", "/results", "/shorts/abc"]) {
