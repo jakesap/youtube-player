@@ -1,0 +1,138 @@
+diff --git a/node_modules/react-native-webview/apple/RNCWebViewImpl.m b/node_modules/react-native-webview/apple/RNCWebViewImpl.m
+--- a/node_modules/react-native-webview/apple/RNCWebViewImpl.m
++++ b/node_modules/react-native-webview/apple/RNCWebViewImpl.m
+@@ -11,6 +11,7 @@
+ #import "RNCWKProcessPoolManager.h"
+ #if !TARGET_OS_OSX
+ #import <UIKit/UIKit.h>
++#import <AVFoundation/AVFoundation.h>
+ #else
+ #import <React/RCTUIKit.h>
+ #endif // !TARGET_OS_OSX
+@@ -141,6 +142,8 @@
+   // Workaround for StatusBar appearance bug for iOS 12
+   // https://github.com/react-native-webview/react-native-webview/issues/62
+   BOOL _isFullScreenVideoOpen;
++  BOOL _loadingRules;
++  BOOL _rulesReady;
+ #if !TARGET_OS_OSX
+   UIStatusBarStyle _savedStatusBarStyle;
+ #endif // !TARGET_OS_OSX
+@@ -212,6 +215,21 @@
+                                               name:UIApplicationDidBecomeActiveNotification
+                                             object:nil];
+ 
++  [[NSNotificationCenter defaultCenter] addObserver:self
++                                          selector:@selector(reelDidEnterBackground)
++                                              name:UIApplicationDidEnterBackgroundNotification
++                                            object:nil];
++  if (@available(iOS 13.0, *)) {
++    [[NSNotificationCenter defaultCenter] addObserver:self
++                                             selector:@selector(reelSceneBackground:)
++                                                 name:UISceneDidEnterBackgroundNotification
++                                               object:nil];
++    [[NSNotificationCenter defaultCenter] addObserver:self
++                                             selector:@selector(reelSceneDeactivating:)
++                                                 name:UISceneWillDeactivateNotification
++                                               object:nil];
++  }
++
+   [[NSNotificationCenter defaultCenter]addObserver:self
+                                           selector:@selector(appWillResignActive)
+                                               name:UIApplicationWillResignActiveNotification
+@@ -796,6 +814,19 @@
+       _onLoadingFinish(event);
+     }
+   } else if ([message.name isEqualToString:MessageHandlerName]) {
++#if TARGET_OS_IOS
++    if (message.frameInfo.isMainFrame &&
++        [message.body isKindOfClass:NSString.class] &&
++        [message.body isEqualToString:@"reel:audible"] &&
++        [message.frameInfo.securityOrigin.host hasSuffix:@".youtube.com"]) {
++      // expo-video cannot see WKWebView playback when selecting an audio policy.
++      // Activate while audible playback is in the foreground, before the swipe.
++      AVAudioSession *audio = AVAudioSession.sharedInstance;
++      [audio setCategory:AVAudioSessionCategoryPlayback mode:AVAudioSessionModeMoviePlayback options:0 error:nil];
++      [audio setActive:YES error:nil];
++      return;
++    }
++#endif
+     if (_onMessage) {
+       NSMutableDictionary<NSString *, id> *event = [self baseEvent];
+       [event addEntriesFromDictionary: @{@"data": message.body}];
+@@ -849,6 +880,32 @@
+ 
+ - (void)visitSource
+ {
++  // Reel sends a single JSON comment before the document-start script.
++  if (!_webView || _loadingRules) return;
++  if (!_rulesReady && [_injectedJavaScriptBeforeContentLoaded hasPrefix:@"//reel "]) {
++    NSString *line = [_injectedJavaScriptBeforeContentLoaded componentsSeparatedByString:@"\n"].firstObject;
++    NSData *data = [[line substringFromIndex:7] dataUsingEncoding:NSUTF8StringEncoding];
++    NSDictionary *config = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
++    NSString *identifier = config[@"id"];
++    NSString *json = config[@"list"];
++    if (identifier && json) {
++      _loadingRules = YES;
++      WKContentRuleListStore *store = WKContentRuleListStore.defaultStore;
++      WKWebView *target = _webView;
++      void (^finish)(WKContentRuleList *, NSError *) = ^(WKContentRuleList *list, NSError *error) {
++        self->_loadingRules = NO;
++        if (list) [target.configuration.userContentController addContentRuleList:list];
++        else NSLog(@"Reel rules unavailable: %@", error);
++        self->_rulesReady = YES;
++        [self visitSource];
++      };
++      [store lookUpContentRuleListForIdentifier:identifier completionHandler:^(WKContentRuleList *list, NSError *error) {
++        if (list) finish(list, nil);
++        else [store compileContentRuleListForIdentifier:identifier encodedContentRuleList:json completionHandler:finish];
++      }];
++      return;
++    }
++  }
+   // Check for a static html source first
+   NSString *html = [RCTConvert NSString:_source[@"html"]];
+   if (html) {
+@@ -1561,8 +1618,30 @@
+   [self evaluateJS: @"document.getElementById('wkwebviewAudio').src=null;true" thenCall: nil];
+ }
+ 
++-(void)reelSceneDeactivating:(NSNotification *)note API_AVAILABLE(ios(13.0))
++{
++  if (_webView.window.windowScene == note.object && _allowsPictureInPictureMediaPlayback) {
++    [_webView evaluateJavaScript:@"window.reelPiP?.(true);true;" completionHandler:nil];
++  }
++}
++
++-(void)reelSceneBackground:(NSNotification *)note API_AVAILABLE(ios(13.0))
++{
++  if (_webView.window.windowScene == note.object) [self reelDidEnterBackground];
++}
++
++-(void)reelDidEnterBackground
++{
++  if (_webView.window && _allowsPictureInPictureMediaPlayback) {
++    [_webView evaluateJavaScript:@"window.reelPiPBackground?.();true;" completionHandler:nil];
++  }
++}
++
+ -(void)appDidBecomeActive
+ {
++  if (_allowsPictureInPictureMediaPlayback) {
++    [_webView evaluateJavaScript:@"window.reelPiPActive?.();true;" completionHandler:nil];
++  }
+   if (_ignoreSilentHardwareSwitch) {
+     [self forceIgnoreSilentHardwareSwitch:false];
+   }
+@@ -1570,6 +1649,11 @@
+ 
+ -(void)appWillResignActive
+ {
++  // Ask the playing document directly, before WebKit suspends media.
++  // Waiting for the notification to round-trip through React Native can miss it.
++  if (_webView.window && _allowsPictureInPictureMediaPlayback) {
++    [_webView evaluateJavaScript:@"window.reelPiP?.(true);true;" completionHandler:nil];
++  }
+   if (_ignoreSilentHardwareSwitch) {
+     [self disableIgnoreSilentSwitch];
+   }

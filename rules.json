@@ -1,0 +1,13 @@
+{
+  "version": 2,
+  "paths": ["adPlacements","playerAds","adSlots","adBreakHeartbeatParams","playerResponse.adPlacements","playerResponse.playerAds","playerResponse.adSlots","playerResponse.adBreakHeartbeatParams"],
+  "cards": ["promotedSparklesWebRenderer","promotedVideoRenderer","adSlotRenderer","displayAdRenderer","inFeedAdLayoutRenderer","promotedSparklesTextSearchRenderer","pollRenderer","backstagePollRenderer"],
+  "hide": ["ytm-promoted-sparkles-web-renderer","ytm-companion-ad-renderer","ytm-promoted-video-renderer","ad-slot-renderer","ytm-ad-slot-renderer",".ytp-ad-module","ytm-display-ad-renderer","ytm-promoted-sparkles-text-search-renderer","ytm-rich-item-renderer:has(ytm-ad-slot-renderer)",
+    "ytm-poll-renderer","ytm-backstage-poll-renderer",
+    "ytm-rich-item-renderer:has(ytm-poll-renderer)","ytm-rich-item-renderer:has(ytm-backstage-poll-renderer)",
+    "ytm-backstage-post-thread-renderer:has(ytm-poll-renderer)","ytm-backstage-post-thread-renderer:has(ytm-backstage-poll-renderer)",
+    "ytm-backstage-post-renderer:has(ytm-poll-renderer)","ytm-backstage-post-renderer:has(ytm-backstage-poll-renderer)"],
+  "state": [".ad-showing",".ad-interrupting"],
+  "skip": [".ytp-skip-ad-button",".ytp-ad-skip-button",".ytp-ad-skip-button-modern",".ytp-ad-skip-button-slot button"],
+  "network": ["doubleclick.net","googlesyndication.com","googleadservices.com","youtube.com/api/stats/ads","youtube.com/pagead/","youtube.com/ptracking"]
+}

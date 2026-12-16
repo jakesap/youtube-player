@@ -1,0 +1,25 @@
+{
+  "expo": {
+    "name": "Reel",
+    "slug": "reel-player",
+    "version": "1.0.0",
+    "orientation": "default",
+    "platforms": ["ios"],
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.jakesap.reelplayer",
+      "infoPlist": {
+        "UIBackgroundModes": ["audio"]
+      }
+    },
+    "plugins": [
+      "./scripts/audio.cjs",
+      [
+        "expo-video",
+        { "supportsPictureInPicture": true, "supportsBackgroundPlayback": true }
+      ]
+    ]
+  }
+}
