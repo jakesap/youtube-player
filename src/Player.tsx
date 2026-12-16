@@ -3,7 +3,6 @@ import {
   ActivityIndicator,
   Animated,
   ActionSheetIOS,
-  AppState,
   Alert,
   Pressable,
   Share,
@@ -15,7 +14,6 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { SymbolView } from "expo-symbols";
 import { GlassView } from "expo-glass-effect";
-import { useVideoPlayer, VideoView } from "expo-video";
 import { WebView } from "react-native-webview";
 import { usePlayerEntrance } from "./transitions";
 import { miniBottom } from "./navigation";
@@ -27,7 +25,6 @@ import {
   inspectQuality,
   toggleCaptions,
   monitor,
-  streamType,
   taps,
   watchURL,
   webFullscreen,
@@ -56,7 +53,6 @@ export function Player({
   pauseRef,
   count,
 }: Props) {
-  const videoView = useRef<VideoView>(null);
   const web = useRef<WebView<{}>>(null);
   const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
@@ -65,8 +61,6 @@ export function Player({
   const clock = useRef(initialClock);
   const [mini, setMini] = useState(false);
   const entrance = usePlayerEntrance(motion, mini, full);
-  const [native, setNative] = useState(false);
-  const [playing, setPlaying] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [media, setMedia] = useState({
     playing: false,
@@ -75,70 +69,24 @@ export function Player({
     height: 0,
     width: 0,
   });
-  const player = useVideoPlayer(null, (p) => {
-    p.staysActiveInBackground = true;
-  });
-  const active = useRef(false);
-  const transfer = useRef<"idle" | "loading" | "handoff" | "done">("idle");
   const run = (code: string) =>
     web.current?.injectJavaScript(
       "(()=>{const v=window.reelVideo?.();" + code + "})();true;",
     );
-  function fallback() {
-    transfer.current = "done";
-    if (!active.current) return;
-    active.current = false;
-    const position = player.currentTime;
-    const resume = player.playing || player.status === "error";
-    player.pause();
-    setNative(false);
-    run(
-      "window.reelNative=false;if(v){v.muted=false;if(v.volume===0)v.volume=1;v.currentTime=" +
-        position +
-        ";" +
-        (resume ? "v.play()" : "") +
-        "}",
-    );
-  }
   useEffect(() => {
-    const lifecycle = AppState.addEventListener("change", (state) => {
-      if (state === "active" || active.current) return;
-      // Keep an in-flight stream resolution from replacing the PiP video.
-      if (transfer.current !== "idle") transfer.current = "done";
-    });
-    pauseRef.current = () => {
-      player.pause();
-      run("v?.pause()");
-    };
-    const status = player.addListener("statusChange", ({ status }) => {
-      if (status === "error") fallback();
-      if (status === "readyToPlay" && transfer.current === "loading") {
-        transfer.current = "handoff";
-        // Snapshot playback immediately before transfer, including timestamp links.
-        run(
-          "if(v)window.ReactNativeWebView.postMessage('handoff:'+JSON.stringify([v.currentTime,!v.paused]))",
-        );
-      }
-    });
-    const playback = player.addListener("playingChange", ({ isPlaying }) =>
-      setPlaying(isPlaying),
-    );
+    pauseRef.current = () => web.current?.injectJavaScript("window.reelVideo?.()?.pause();true;");
     return () => {
-      lifecycle.remove();
       pauseRef.current = null;
-      status.remove();
-      playback.remove();
     };
-  }, [player, pauseRef]);
+  }, [pauseRef]);
   function fullscreen() {
-    if (!native && !media.width) {
+    if (!media.width) {
       Alert.alert(
         "Start playback first",
         "Open fullscreen once the video has loaded.",
       );
       return;
     }
-    transfer.current = "done";
     setMini(false);
     setFull(true);
     web.current?.injectJavaScript(webFullscreen);
@@ -148,42 +96,8 @@ export function Player({
     setFill(false);
     web.current?.injectJavaScript(exitWebFullscreen);
   }
-  useEffect(() => {
-    if (!full || !native) return;
-    const update = () => {
-      clock.current = {
-        time: player.currentTime || 0,
-        duration: player.duration || 0,
-        rate: player.playbackRate,
-        buffer: player.bufferedPosition,
-        captions: !!player.subtitleTrack,
-        waiting: player.status === "loading",
-      };
-    };
-    update();
-    const id = setInterval(update, 200);
-    return () => clearInterval(id);
-  }, [full, native, player]);
-  function captions() {
-    if (native && player.availableSubtitleTracks.length) {
-      player.subtitleTrack = player.subtitleTrack
-        ? null
-        : player.availableSubtitleTracks[0];
-      return;
-    }
-    if (native) fallback();
-    run(toggleCaptions);
-  }
-  function pip() {
-    if (native)
-      void videoView.current
-        ?.startPictureInPicture()
-        .catch(() => Alert.alert("Picture in Picture unavailable"));
-    else {
-      transfer.current = "done";
-      run("window.reelPiP?.(false)");
-    }
-  }
+  const captions = () => run(toggleCaptions);
+  const pip = () => run("window.reelPiP?.(false)");
   function message(data: string) {
     if (data === "reel:expand") {
       fullscreen();
@@ -197,7 +111,7 @@ export function Player({
       Alert.alert("Picture in Picture unavailable");
       return;
     }
-    if (data.startsWith("clock:") && !active.current) {
+    if (data.startsWith("clock:")) {
       try {
         const info = JSON.parse(data.slice(6));
         if (Number.isFinite(info.time) && Number.isFinite(info.rate))
@@ -218,13 +132,10 @@ export function Player({
           typeof level === "string" &&
           /^(tiny|small|medium|large|hd[0-9]+|highres)$/.test(level),
       );
-      const size = native ? player.videoTrack?.size : report;
-      const end = native ? player.bufferedPosition : -1;
-      const ahead = native
-        ? end >= 0 ? Math.max(0, end - player.currentTime) : null
-        : report.ahead;
+      const size = report;
+      const ahead = report.ahead;
       const details = [
-        native ? "Native HLS" : "YouTube",
+        "YouTube",
         Number.isFinite(size?.width) && Number.isFinite(size?.height) &&
           size.width > 0 && size.height > 0 && `${size.width}×${size.height}`,
         Number.isFinite(ahead) && `${Math.floor(ahead)}s buffered`,
@@ -252,7 +163,6 @@ export function Player({
         { title: "Quality", message: details, options, cancelButtonIndex: options.length - 1 },
         (index) => {
           if (index === options.length - 1) return;
-          if (native) fallback();
           const level = JSON.stringify(levels[index - 1] || "auto");
           run(
             "const p=document.querySelector('#movie_player');p?.setPlaybackQualityRange?.(" +
@@ -271,27 +181,6 @@ export function Player({
       open(data.slice(6));
       return;
     }
-    if (
-      data.startsWith("handoff:") &&
-      !active.current &&
-      transfer.current === "handoff" &&
-      player.status === "readyToPlay"
-    ) {
-      try {
-        const [time, resume] = JSON.parse(data.slice(8));
-        if (!Number.isFinite(time)) return;
-        transfer.current = "done";
-        active.current = true;
-        run("window.reelNative=true;v?.pause()");
-        player.currentTime = time;
-        player.muted = false;
-        setNative(true);
-        if (resume) player.play();
-      } catch {
-        fallback();
-      }
-      return;
-    }
     if (!data.startsWith("media:")) {
       count(data);
       return;
@@ -306,23 +195,6 @@ export function Player({
       )
         return;
       setMedia(info);
-      const contentType = streamType(info.url);
-      if (
-        contentType &&
-        AppState.currentState === "active" &&
-        transfer.current === "idle"
-      ) {
-        transfer.current = "loading";
-        void player
-          .replaceAsync({
-            uri: info.url,
-            contentType,
-            metadata: { title: info.title },
-          })
-          .catch(() => {
-            transfer.current = "done";
-          });
-      }
     } catch {}
   }
   function icon(
@@ -352,15 +224,9 @@ export function Player({
       </Pressable>
     );
   }
-  const isPlaying = native ? playing : media.playing;
-  const toggle = () =>
-    native
-      ? playing
-        ? player.pause()
-        : player.play()
-      : run("if(v)v.paused?v.play():v.pause()");
-  const seek = (seconds: number) =>
-    native ? player.seekBy(seconds) : run("if(v)v.currentTime+=" + seconds);
+  const isPlaying = media.playing;
+  const toggle = () => run("if(v)v.paused?v.play():v.pause()");
+  const seek = (seconds: number) => run("if(v)v.currentTime+=" + seconds);
   const w = width - insets.left - insets.right;
   const h = height - insets.top - insets.bottom;
   const ratio = media.width ? w / media.width : 1;
@@ -444,26 +310,6 @@ export function Player({
               color="#ff1744"
             />
           )}
-          {native && (
-            <VideoView
-              ref={videoView}
-              fullscreenOptions={{ enable: false }}
-              contentFit={full && fill ? "cover" : "contain"}
-              player={player}
-              allowsPictureInPicture
-              startsPictureInPictureAutomatically
-              onPictureInPictureStart={() => count("pip:native entered")}
-              onPictureInPictureStop={() => count("pip:native closed")}
-              nativeControls={false}
-              style={{
-                position: "absolute",
-                top: full ? 0 : y,
-                width: full ? width : w,
-                height: full ? height : stageHeight,
-                backgroundColor: "black",
-              }}
-            />
-          )}
         </View>
       </View>
       {full ? (
@@ -495,14 +341,10 @@ export function Player({
                 ")",
             );
           }}
-          rate={(speed) => {
-            if (native) player.playbackRate = speed;
-            else run("if(v)v.playbackRate=" + speed);
-          }}
+          rate={(speed) => run("if(v)v.playbackRate=" + speed)}
           seek={(seconds) => {
             clock.current = { ...clock.current, time: seconds };
-            if (native) player.currentTime = seconds;
-            else run("if(v)v.currentTime=" + seconds);
+            run("if(v)v.currentTime=" + seconds);
           }}
         />
       ) : (
@@ -528,7 +370,7 @@ export function Player({
                 {media.title || "Now playing"}
               </Text>
             </Pressable>
-            {!mini && native && (
+            {!mini && (
               <Pressable accessibilityRole="button" accessibilityLabel="Picture in Picture" onPress={pip} style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}>
                 <SymbolView name="pip.enter" size={19} tintColor="white" />
               </Pressable>
@@ -566,11 +408,7 @@ export function Player({
                   sleep,
                   timer,
                 )}
-                {native
-                  ? icon("globe", "Use YouTube controls and captions", fallback)
-                  : icon("arrow.clockwise", "Reload player", () =>
-                      web.current?.reload(),
-                    )}
+                {icon("arrow.clockwise", "Reload player", () => web.current?.reload())}
               </View>
               <GlassView
                 colorScheme="dark"
