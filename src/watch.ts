@@ -38,10 +38,23 @@ export const monitor = `
 if(window===top && location.pathname==='/watch' && /(^|\\.)youtube\\.com$/.test(location.hostname)){
  let previous='',previousTitle='';
  document.addEventListener('click',e=>{
-   if(!e.target?.closest?.('.ytp-fullscreen-button,ytm-fullscreen-button-renderer,.fullscreen-icon'))return;
+   if(e.target?.closest?.('.ytp-fullscreen-button,ytm-fullscreen-button-renderer,.fullscreen-icon')){
+     e.preventDefault();
+     e.stopImmediatePropagation();
+     window.ReactNativeWebView.postMessage('reel:expand');
+     return;
+   }
+   if(window.reelStage)return;
+   // Only the bare picture can trigger YouTube's click-to-pause shortcut.
+   // Let the site's buttons and gesture overlays handle their own taps.
+   if(!e.target?.matches?.('video,.html5-video-container,#movie_player'))return;
+   const video=window.reelVideo();
+   if(!video||video.paused||video.controls||!e.target.contains(video))return;
    e.preventDefault();
    e.stopImmediatePropagation();
-   window.ReactNativeWebView.postMessage('reel:expand');
+   const player=video.closest('#movie_player');
+   if(player?.classList.contains('ytp-autohide'))player.showControls?.();
+   else player?.hideControls?.();
  },true);
  let current, bounds, frame=0;
  window.reelVideo=()=>current?.isConnected ? current :
