@@ -43,6 +43,8 @@ export const injection =
     hide: [
       ...rules.hide,
       ".ytp-mute-button",
+      ".ytp-unmute",
+      "[aria-label='Tap to unmute' i]",
       ".ytp-volume-panel",
       "ytm-mute-button-renderer",
       "button[aria-label='Mute' i]",
