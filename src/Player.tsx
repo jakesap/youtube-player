@@ -94,7 +94,7 @@ export function Player({
     }, 700);
     return () => clearTimeout(retry);
   }, [full, portrait]);
-  const pip = () => run("window.reelPiP?.(false)");
+  const pip = () => run("window.reelEnterPiP?.()");
   function message(data: string) {
     if (data === "reel:fullscreen") {
       if (!full) wasPortrait.current = portrait;

@@ -93,7 +93,7 @@ function Browser() {
       view?.injectJavaScript(previewScript(tab === active, !!watch));
   }, [active, watch]);
   function count(data: string) {
-    if (/^pip:(auto |manual |native )[a-zA-Z ]{1,28}$/.test(data)) {
+    if (/^pip:manual [a-zA-Z ]{1,28}$/.test(data)) {
       const history = stats.current.pip;
       history.push(data.slice(4));
       if (history.length > 12) history.shift();
