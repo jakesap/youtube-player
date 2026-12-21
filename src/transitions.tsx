@@ -82,19 +82,19 @@ export function FeedPage({ active, direction, path, motion, children }: PageProp
   );
 }
 
-export function usePlayerEntrance(motion: boolean, mini: boolean, full: boolean) {
+export function usePlayerEntrance(motion: boolean, mini: boolean) {
   const [progress] = useState(() => new Animated.Value(motion ? 0 : 1));
-  const previous = useRef({ mini, full });
+  const previous = useRef(mini);
   useLayoutEffect(() => {
     const last = previous.current;
-    previous.current = { mini, full };
-    if (!motion || full || last.full) {
+    previous.current = mini;
+    if (!motion) {
       progress.setValue(1);
       return;
     }
-    if (last.mini !== mini) progress.setValue(0);
+    if (last !== mini) progress.setValue(0);
     return animate(progress, 1, mini ? 160 : 230);
-  }, [motion, mini, full, progress]);
+  }, [motion, mini, progress]);
 
   return useMemo(() => ({
     opacity: progress.interpolate({ inputRange: [0, 1], outputRange: [0.6, 1] }),

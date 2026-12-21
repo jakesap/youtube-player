@@ -35,16 +35,71 @@ true;`;
 
 // Keep one media source in the watch page, including for HLS and fullscreen.
 export const monitor = `
-if(window===top && location.pathname==='/watch' && /(^|\\.)youtube\\.com$/.test(location.hostname)){
+if(window===top && location.pathname==='/watch' && !window.reelFullscreen && /(^|\\.)youtube\\.com$/.test(location.hostname)){
  let previous='',previousTitle='';
+ const post=message=>window.ReactNativeWebView.postMessage(message);
+ let fullscreen=false, addedControls=null, confirmation;
+ function resetControls(){
+   if(addedControls)addedControls.controls=false;
+   addedControls=null;
+ }
+ function changed(active){
+   if(confirmation!==undefined){
+     clearTimeout(confirmation);
+     confirmation=undefined;
+   }
+   if(!active)resetControls();
+   if(active===fullscreen)return;
+   fullscreen=active;
+   post(active?'reel:fullscreen':'reel:inline');
+ }
+ // WebKit presents its media controller outside the DOM fullscreen API.
+ document.addEventListener('webkitbeginfullscreen',()=>changed(true),true);
+ document.addEventListener('webkitendfullscreen',()=>changed(false),true);
+ document.addEventListener('webkitpresentationmodechanged',event=>{
+   if(event.target===window.reelVideo())changed(event.target.webkitPresentationMode==='fullscreen');
+ },true);
+ document.addEventListener('fullscreenchange',()=>changed(!!document.fullscreenElement));
+ window.addEventListener?.('pagehide',()=>changed(false));
+ function failed(){
+   resetControls();
+   post('reel:no-fullscreen');
+ }
+ window.reelFullscreen=()=>{
+   const video=window.reelVideo();
+   if(!video)return failed();
+   try{
+     if(video.webkitEnterFullscreen){
+       video.webkitEnterFullscreen();
+       // WebKit can present the player before delivering its begin event.
+       if(!fullscreen){
+         changed(true);
+         confirmation=setTimeout(()=>{
+           if(video.webkitDisplayingFullscreen===true || video.webkitPresentationMode==='fullscreen')return;
+           changed(false);
+         },2000);
+       }
+       return;
+     }
+     // Chromium needs controls on the video itself when it leaves the page.
+     if(!video.controls){
+       addedControls=video;
+       video.controls=true;
+     }
+     video.requestFullscreen().then(()=>{
+       if(document.fullscreenElement)changed(true);
+     },failed);
+   }catch{failed()}
+ };
+ // Request fullscreen synchronously while the tap still grants user activation.
  document.addEventListener('click',e=>{
-   if(e.target?.closest?.('.ytp-fullscreen-button,ytm-fullscreen-button-renderer,.fullscreen-icon')){
+   if(fullscreen)return;
+   if(e.target?.closest?.('.ytp-fullscreen-button,ytm-fullscreen-button-renderer,.fullscreen-icon,[aria-label="Enter fullscreen"],[aria-label="Full screen"]')){
      e.preventDefault();
      e.stopImmediatePropagation();
-     window.ReactNativeWebView.postMessage('reel:expand');
+     window.reelFullscreen();
      return;
    }
-   if(window.reelStage)return;
    // Only the bare picture can trigger YouTube's click-to-pause shortcut.
    // Let the site's buttons and gesture overlays handle their own taps.
    if(!e.target?.matches?.('video,.html5-video-container,#movie_player'))return;
@@ -65,15 +120,6 @@ if(window===top && location.pathname==='/watch' && /(^|\\.)youtube\\.com$/.test(
    if(!video.closest('.ad-showing,.ad-interrupting')){
      if(video.muted)video.muted=false;
      if(video.volume===0)video.volume=1;
-   }
-   if(window.reelStage && document.documentElement?.hasAttribute('data-reel-controls')!==false){
-     const cc=document.querySelector('.ytp-subtitles-button');
-     const end=video.buffered?.length ? video.buffered.end(video.buffered.length-1) : 0;
-     window.ReactNativeWebView.postMessage('clock:'+JSON.stringify({
-       time:video.currentTime,duration:video.duration,buffer:end,rate:video.playbackRate,
-       captions:cc?.getAttribute('aria-pressed')==='true'||!!document.querySelector('.ytp-caption-segment')||video.textTracks?.[0]?.mode==='showing',
-       waiting:video.readyState<3&&!video.paused
-     }));
    }
    if(!bounds){
      const element=video.closest('#movie_player')||video;
@@ -111,69 +157,9 @@ if(window===top && location.pathname==='/watch' && /(^|\\.)youtube\\.com$/.test(
    },true);
  }
  document.addEventListener('scrollend',layout,true);
- window.reelLayout=layout;
- window.reelRefresh=update;
  // A low frequency check catches late metadata and replacement media elements.
  setInterval(()=>{
    if(!current?.isConnected||!bounds||document.title!==previousTitle)update();
  },1500);
- document.addEventListener('timeupdate',()=>{
-   if(window.reelStage&&document.documentElement.hasAttribute('data-reel-controls'))update();
- },true);
 }
 true;`;
-
-// Keep the actual media element in its document. Reparenting can reset playback.
-export const webFullscreen = `
-(()=>{
- if(window.reelStage)return;
- const style=document.createElement('style');
- style.textContent=[
- 'html,body{background:#000!important;overflow:hidden!important}',
- 'body *{visibility:hidden!important}',
- 'body *:has(video){transform:none!important;contain:none!important;clip-path:none!important;overflow:visible!important;filter:none!important}',
- '#movie_player,body video{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;margin:0!important;transform:none!important;background:#000!important}',
- 'body video{visibility:visible!important;object-fit:contain!important}',
- 'body video::-webkit-media-controls{display:none!important}',
- 'html[data-reel-fill] body video{object-fit:cover!important}',
- 'html[data-reel-controls] .ytp-caption-window-container{transform:translateY(-44px)!important}',
- '.ytp-caption-window-container,.ytp-caption-window-container *,.caption-window,.caption-window *{visibility:visible!important}'
- ].join('');
- window.reelStage=style;
- document.documentElement.appendChild(style);
- window.reelLayout?.();
-})();true;`;
-
-export const exitWebFullscreen = `
-window.reelStage?.remove();
-window.reelStage=null;
-window.reelLayout?.();
-document.documentElement.removeAttribute('data-reel-fill');
-document.documentElement.removeAttribute('data-reel-controls');
-true;`;
-
-// After a seek, later buffered ranges can be separated from the playhead by a gap.
-export const inspectQuality = `
-const p=document.querySelector('#movie_player');
-let ahead=0;
-for(let i=0;i<(v?.buffered.length||0);i++){
-  if(v.buffered.start(i)<=v.currentTime && v.currentTime<v.buffered.end(i)){
-    ahead=v.buffered.end(i)-v.currentTime;
-    break;
-  }
-}
-window.ReactNativeWebView.postMessage('quality:'+JSON.stringify({
-  levels:p?.getAvailableQualityLevels?.()||[],
-  width:v?.videoWidth,height:v?.videoHeight,ahead:v?ahead:null
-}));
-`;
-
-export const toggleCaptions = `
-const p=document.querySelector('#movie_player');
-const button=document.querySelector('.ytp-subtitles-button');
-if(button && !button.disabled)button.click();
-else if(p?.toggleSubtitles)p.toggleSubtitles();
-else if(v?.textTracks.length){
- const t=v.textTracks[0];t.mode=t.mode==='showing'?'hidden':'showing';
-}else window.ReactNativeWebView.postMessage('reel:no-cc');
-`;
