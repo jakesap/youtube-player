@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Animated,
-  ActionSheetIOS,
+  Platform,
   Alert,
   Pressable,
   Share,
@@ -13,22 +13,13 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { SymbolView } from "expo-symbols";
-import { GlassView } from "expo-glass-effect";
+import * as Orientation from "expo-screen-orientation";
 import { WebView } from "react-native-webview";
 import { usePlayerEntrance } from "./transitions";
 import { miniBottom } from "./navigation";
 import { injection } from "./config";
 import { installPiP } from "./pip";
-import { Fullscreen, initialClock } from "./Fullscreen";
-import {
-  exitWebFullscreen,
-  inspectQuality,
-  toggleCaptions,
-  monitor,
-  taps,
-  watchURL,
-  webFullscreen,
-} from "./watch";
+import { monitor, taps, watchURL } from "./watch";
 
 type Props = {
   motion: boolean;
@@ -42,6 +33,8 @@ type Props = {
   count: (data: string) => void;
 };
 const script = [injection, taps, monitor, installPiP].join("\n");
+// Reopening during portrait restoration must cancel the pending unlock.
+let restoreTimer: ReturnType<typeof setTimeout>;
 export function Player({
   motion,
   url,
@@ -53,14 +46,12 @@ export function Player({
   pauseRef,
   count,
 }: Props) {
-  const web = useRef<WebView<{}>>(null);
+  const web = useRef<WebView<object>>(null);
   const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const [full, setFull] = useState(false);
-  const [fill, setFill] = useState(false);
-  const clock = useRef(initialClock);
   const [mini, setMini] = useState(false);
-  const entrance = usePlayerEntrance(motion, mini, full);
+  const entrance = usePlayerEntrance(motion, mini);
   const [loaded, setLoaded] = useState(false);
   const [media, setMedia] = useState({
     playing: false,
@@ -79,102 +70,47 @@ export function Player({
       pauseRef.current = null;
     };
   }, [pauseRef]);
-  function fullscreen() {
-    if (!media.width) {
-      Alert.alert(
-        "Start playback first",
-        "Open fullscreen once the video has loaded.",
+  const wasPortrait = useRef(false);
+  useEffect(() => {
+    if (!full) return;
+    clearTimeout(restoreTimer);
+    void Orientation.lockAsync(Orientation.OrientationLock.LANDSCAPE_LEFT).catch(() => {});
+    return () => {
+      const unlock = () => void Orientation.unlockAsync().catch(() => {});
+      if (wasPortrait.current) {
+        void Orientation.lockAsync(Orientation.OrientationLock.PORTRAIT_UP).catch(() => {});
+        restoreTimer = setTimeout(unlock, 500);
+      } else unlock();
+    };
+  }, [full]);
+  // iOS can ignore a rotation during the native player presentation.
+  const portrait = height > width;
+  useEffect(() => {
+    if (!full || !portrait) return;
+    const retry = setTimeout(() => {
+      void Orientation.lockAsync(Orientation.OrientationLock.LANDSCAPE_LEFT).catch(
+        () => Alert.alert("Unable to rotate fullscreen video"),
       );
-      return;
-    }
-    setMini(false);
-    setFull(true);
-    web.current?.injectJavaScript(webFullscreen);
-  }
-  function exit() {
-    setFull(false);
-    setFill(false);
-    web.current?.injectJavaScript(exitWebFullscreen);
-  }
-  const captions = () => run(toggleCaptions);
+    }, 700);
+    return () => clearTimeout(retry);
+  }, [full, portrait]);
   const pip = () => run("window.reelPiP?.(false)");
   function message(data: string) {
-    if (data === "reel:expand") {
-      fullscreen();
+    if (data === "reel:fullscreen") {
+      if (!full) wasPortrait.current = portrait;
+      setFull(true);
       return;
     }
-    if (data === "reel:no-cc") {
-      Alert.alert("Captions unavailable");
+    if (data === "reel:inline") {
+      setFull(false);
+      return;
+    }
+    if (data === "reel:no-fullscreen") {
+      Alert.alert("Fullscreen unavailable", "Start playback and try again.");
       return;
     }
     if (data === "reel:no-pip") {
       Alert.alert("Picture in Picture unavailable");
-      return;
-    }
-    if (data.startsWith("clock:")) {
-      try {
-        const info = JSON.parse(data.slice(6));
-        if (Number.isFinite(info.time) && Number.isFinite(info.rate))
-          clock.current = { ...info, duration: info.duration || 0 };
-      } catch {}
-      return;
-    }
-    if (data.startsWith("quality:")) {
-      let report;
-      try {
-        report = JSON.parse(data.slice(8));
-      } catch {
-        return;
-      }
-      if (!Array.isArray(report?.levels)) return;
-      const levels = report.levels.filter(
-        (level: unknown): level is string =>
-          typeof level === "string" &&
-          /^(tiny|small|medium|large|hd[0-9]+|highres)$/.test(level),
-      );
-      const size = report;
-      const ahead = report.ahead;
-      const details = [
-        "YouTube",
-        Number.isFinite(size?.width) && Number.isFinite(size?.height) &&
-          size.width > 0 && size.height > 0 && `${size.width}×${size.height}`,
-        Number.isFinite(ahead) && `${Math.floor(ahead)}s buffered`,
-      ].filter(Boolean).join(" · ");
-      if (!levels.length) {
-        Alert.alert(
-          "Automatic quality",
-          details + "\nThis video does not offer manual quality selection.",
-        );
-        return;
-      }
-      const names: Record<string, string> = {
-        tiny: "144p",
-        small: "240p",
-        medium: "360p",
-        large: "480p",
-        highres: "Highest",
-      };
-      const options = [
-        "Auto",
-        ...levels.map((l: string) => names[l] || l.slice(2) + "p"),
-        "Cancel",
-      ];
-      ActionSheetIOS.showActionSheetWithOptions(
-        { title: "Quality", message: details, options, cancelButtonIndex: options.length - 1 },
-        (index) => {
-          if (index === options.length - 1) return;
-          const level = JSON.stringify(levels[index - 1] || "auto");
-          run(
-            "const p=document.querySelector('#movie_player');p?.setPlaybackQualityRange?.(" +
-              level +
-              "," +
-              level +
-              ");p?.setPlaybackQuality?.(" +
-              level +
-              ")",
-          );
-        },
-      );
       return;
     }
     if (data.startsWith("watch:") && watchURL(data.slice(6))) {
@@ -197,36 +133,8 @@ export function Player({
       setMedia(info);
     } catch {}
   }
-  function icon(
-    name: React.ComponentProps<typeof SymbolView>["name"],
-    label: string,
-    onPress: () => void,
-    red = false,
-  ) {
-    return (
-      <Pressable
-        accessibilityLabel={label}
-        accessibilityRole="button"
-        onPress={onPress}
-        style={({ pressed }) => ({
-          width: 44,
-          height: 44,
-          alignItems: "center",
-          justifyContent: "center",
-          opacity: pressed ? 0.45 : 1,
-        })}
-      >
-        <SymbolView
-          name={name}
-          size={19}
-          tintColor={red ? "#ff374f" : "white"}
-        />
-      </Pressable>
-    );
-  }
   const isPlaying = media.playing;
   const toggle = () => run("if(v)v.paused?v.play():v.pause()");
-  const seek = (seconds: number) => run("if(v)v.currentTime+=" + seconds);
   const w = width - insets.left - insets.right;
   const h = height - insets.top - insets.bottom;
   const ratio = media.width ? w / media.width : 1;
@@ -242,11 +150,10 @@ export function Player({
         styles.sheet,
         entrance,
         {
-          left: full ? 0 : insets.left + (mini ? 8 : 0),
-          right: full ? 0 : insets.right + (mini ? 8 : 0),
-          bottom: full ? 0 : insets.bottom + (mini ? miniBottom : 0),
-          height: full ? height : mini ? 68 : h,
-          backgroundColor: full ? "black" : "#111",
+          left: insets.left + (mini ? 8 : 0),
+          right: insets.right + (mini ? 8 : 0),
+          bottom: insets.bottom + (mini ? miniBottom : 0),
+          height: mini ? 68 : h,
           borderRadius: mini ? 18 : 0,
         },
       ]}
@@ -255,34 +162,36 @@ export function Player({
         style={{
           position: "absolute",
           overflow: "hidden",
-          top: full ? 0 : mini ? 2 : bar,
+          top: mini ? 2 : bar,
           left: 0,
-          width: full ? width : mini ? 112 : w,
-          height: full ? height : mini ? 64 : h - bar - 54,
+          width: mini ? 112 : w,
+          height: mini ? 64 : h - bar - 54,
         }}
-        pointerEvents={mini || full ? "none" : "auto"}
+        pointerEvents={mini ? "none" : "auto"}
       >
         <View
           style={{
-            width: full ? width : w,
-            height: full ? height : h - 104 + crop,
+            width: w,
+            height: h - 104 + crop,
             transformOrigin: "top left",
             transform: [
               { scale },
-              { translateY: full ? 0 : mini ? -y : -crop },
+              { translateY: mini ? -y : -crop },
             ],
           }}
         >
-          <WebView<{}>
+          <WebView<object>
             ref={web}
             source={{ uri: url }}
             allowsInlineMediaPlayback
-            scrollEnabled={!full}
+            allowsFullscreenVideo
+            onLoadStart={() => setFull(false)}
             contentInsetAdjustmentBehavior="never"
             sharedCookiesEnabled
             allowsPictureInPictureMediaPlayback
             mediaPlaybackRequiresUserAction={false}
             injectedJavaScriptBeforeContentLoaded={script}
+            injectedJavaScript={Platform.OS === "android" ? monitor : undefined}
             injectedJavaScriptBeforeContentLoadedForMainFrameOnly={false}
             onMessage={(e) => message(e.nativeEvent.data)}
             onLoadEnd={() => setLoaded(true)}
@@ -312,139 +221,107 @@ export function Player({
           )}
         </View>
       </View>
-      {full ? (
-        <Fullscreen
-          title={media.title || "Now playing"}
-          url={url}
-          playing={isPlaying}
-          fill={fill}
-          timer={timer}
-          clock={clock}
-          controlsChanged={(visible) =>
-            run(
-              "document.documentElement.toggleAttribute('data-reel-controls'," +
-                visible +
-                ");window.reelRefresh?.()",
-            )
-          }
-          toggle={toggle}
-          exit={exit}
-          sleep={sleep}
-          pip={pip}
-          captions={captions}
-          quality={() => run(inspectQuality)}
-          resize={() => {
-            setFill(!fill);
-            run(
-              "document.documentElement.toggleAttribute('data-reel-fill'," +
-                !fill +
-                ")",
-            );
-          }}
-          rate={(speed) => run("if(v)v.playbackRate=" + speed)}
-          seek={(seconds) => {
-            clock.current = { ...clock.current, time: seconds };
-            run("if(v)v.currentTime=" + seconds);
-          }}
-        />
-      ) : (
-        <>
-          <View style={[styles.row, { height: mini ? 68 : 50 }]}>
-            {mini ? (
-              <Pressable
-                accessibilityLabel="Expand video"
-                onPress={() => setMini(false)}
-                style={{ width: 112, height: 64 }}
-              />
-            ) : (
-              icon("chevron.down", "Minimize video", () => setMini(true))
-            )}
-            <Pressable
-              style={{ flex: 1, paddingHorizontal: 8 }}
-              onPress={() => setMini(false)}
-            >
-              <Text
-                numberOfLines={mini ? 2 : 1}
-                style={{ fontSize: 14, fontWeight: "600", color: "white" }}
-              >
-                {media.title || "Now playing"}
-              </Text>
-            </Pressable>
-            {!mini && (
-              <Pressable accessibilityRole="button" accessibilityLabel="Picture in Picture" onPress={pip} style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}>
-                <SymbolView name="pip.enter" size={19} tintColor="white" />
-              </Pressable>
-            )}
-            {mini
-              ? icon(
-                  isPlaying ? "pause.fill" : "play.fill",
-                  isPlaying ? "Pause" : "Play",
-                  toggle,
-                )
-              : icon(
-                  "square.and.arrow.up",
-                  "Share video",
-                  () => void Share.share({ url }),
-                )}
-            {icon("xmark", "Close video", close)}
+      <View style={[styles.row, { height: mini ? 68 : 50 }]}>
+        {mini ? (
+          <Pressable
+            accessibilityLabel="Expand video"
+            onPress={() => setMini(false)}
+            style={{ width: 112, height: 64 }}
+          />
+        ) : (
+          <IconButton name={{ ios: "chevron.down", android: "keyboard_arrow_down" }} label="Minimize video" onPress={() => setMini(true)} />
+        )}
+        <Pressable
+          style={{ flex: 1, paddingHorizontal: 8 }}
+          onPress={() => setMini(false)}
+        >
+          <Text
+            numberOfLines={mini ? 2 : 1}
+            style={{ fontSize: 14, fontWeight: "600", color: "white" }}
+          >
+            {media.title || "Now playing"}
+          </Text>
+        </Pressable>
+        {!mini && (
+          <IconButton name={{ ios: "pip.enter", android: "picture_in_picture" }} label="Picture in Picture" onPress={pip} />
+        )}
+        {mini ? (
+          <IconButton
+            name={isPlaying ? { ios: "pause.fill", android: "pause" } : { ios: "play.fill", android: "play_arrow" }}
+            label={isPlaying ? "Pause" : "Play"}
+            onPress={toggle}
+          />
+        ) : (
+          <IconButton
+            name={{ ios: "square.and.arrow.up", android: "share" }}
+            label="Share video"
+            onPress={() => void Share.share(Platform.OS === "ios" ? { url } : { message: url })}
+          />
+        )}
+        <IconButton name={{ ios: "xmark", android: "close" }} label="Close video" onPress={close} />
+      </View>
+      {!mini && (
+        <View
+          style={[
+            styles.row,
+            {
+              position: "absolute",
+              bottom: 4,
+              left: 8,
+              right: 8,
+              justifyContent: "space-between",
+            },
+          ]}
+        >
+          <View style={styles.row}>
+            <IconButton
+              name={{ ios: timer ? "moon.fill" : "moon", android: "bedtime" }}
+              label="Sleep timer"
+              onPress={sleep}
+              red={timer}
+            />
+            <IconButton name={{ ios: "arrow.clockwise", android: "refresh" }} label="Reload player" onPress={() => web.current?.reload()} />
           </View>
-          {!mini && (
-            <View
-              style={[
-                styles.row,
-                {
-                  position: "absolute",
-                  bottom: 4,
-                  left: 8,
-                  right: 8,
-                  justifyContent: "space-between",
-                },
-              ]}
-            >
-              <View style={styles.row}>
-                {icon(
-                  timer ? "moon.fill" : "moon",
-                  "Sleep timer",
-                  sleep,
-                  timer,
-                )}
-                {icon("arrow.clockwise", "Reload player", () => web.current?.reload())}
-              </View>
-              <GlassView
-                colorScheme="dark"
-                style={[
-                  styles.row,
-                  {
-                    borderRadius: 24,
-                    paddingHorizontal: 6,
-                    gap: w < 350 ? 0 : 8,
-                  },
-                ]}
-              >
-                {icon("gobackward.10", "Back ten seconds", () => seek(-10))}
-                {icon(
-                  isPlaying ? "pause.fill" : "play.fill",
-                  isPlaying ? "Pause" : "Play",
-                  toggle,
-                )}
-                {icon("goforward.10", "Forward ten seconds", () => seek(10))}
-              </GlassView>
-              <View
-                style={{ width: w < 350 ? 44 : 88, alignItems: "flex-end" }}
-              >
-                {icon(
-                  "arrow.up.left.and.arrow.down.right",
-                  "Enter fullscreen",
-                  fullscreen,
-                )}
-              </View>
-            </View>
+          {Platform.OS === "ios" && (
+            <IconButton
+              name="arrow.up.left.and.arrow.down.right"
+              label="Enter fullscreen"
+              onPress={() => web.current?.injectJavaScript("window.reelFullscreen?.();true;")}
+            />
           )}
-        </>
+        </View>
       )}
     </Animated.View>
   );
 }
+function IconButton({ name, label, onPress, red }: {
+  name: React.ComponentProps<typeof SymbolView>["name"];
+  label: string;
+  onPress: () => void;
+  red?: boolean;
+}) {
+  return (
+    <Pressable
+      accessibilityLabel={label}
+      accessibilityRole="button"
+      onPress={onPress}
+      style={({ pressed }) => ({
+        width: 44,
+        height: 44,
+        alignItems: "center",
+        justifyContent: "center",
+        opacity: pressed ? 0.45 : 1,
+      })}
+    >
+      <SymbolView
+        name={name}
+        size={19}
+        tintColor={red ? "#ff374f" : "white"}
+      />
+    </Pressable>
+  );
+}
+
 const styles = StyleSheet.create({
   sheet: { position: "absolute", backgroundColor: "#111", overflow: "hidden" },
   row: { flexDirection: "row", alignItems: "center" },

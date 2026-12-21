@@ -5,10 +5,6 @@ import {
   watchURL,
   taps,
   monitor,
-  webFullscreen,
-  exitWebFullscreen,
-  toggleCaptions,
-  inspectQuality,
 } from "../src/watch.ts";
 
 const url = "https://m.youtube.com/watch?v=jNQXAC9IVRw&t=5";
@@ -116,96 +112,138 @@ for (const hlsManifestUrl of [undefined, "https://manifest.googlevideo.com/maste
   });
 }
 
-test("quality reports decoded dimensions and only contiguous buffer ahead", () => {
-  const v = {
-    videoWidth: 1280, videoHeight: 720, currentTime: 12,
-    buffered: { length: 2, start: i => [10, 30][i], end: i => [17, 60][i] },
-  };
-  let report;
-  const read = () => vm.runInNewContext(inspectQuality, {
-    v,
-    document: { querySelector: () => ({ getAvailableQualityLevels: () => ["hd720"] }) },
-    window: { ReactNativeWebView: { postMessage: m => report = JSON.parse(m.slice(8)) } },
-  });
-  read();
-  assert.deepEqual(report, { width: 1280, height: 720, ahead: 5, levels: ["hd720"] });
-  v.currentTime = 21;
-  read();
-  assert.equal(report.ahead, 0);
-});
-
-test("fullscreen changes only the page styling and restores the inline player", () => {
-  const styles = [];
-  const window = {};
+function fullscreenFixture(video, timers = { setTimeout, clearTimeout }) {
+  const events = {}, messages = [];
   const document = {
-    createElement: () => ({ remove: () => styles.pop() }),
-    documentElement: {
-      appendChild: (style) => styles.push(style),
-      removeAttribute() {},
-    },
-  };
-  const context = { window, document };
-  vm.runInNewContext(webFullscreen, context);
-  vm.runInNewContext(webFullscreen, context);
-  assert.equal(styles.length, 1);
-  assert.match(styles[0].textContent, /height:100vh/);
-  assert.match(styles[0].textContent, /object-fit:contain/);
-  vm.runInNewContext(exitWebFullscreen, context);
-  assert.equal(styles.length, 0);
-  assert.equal(window.reelStage, null);
-});
-test("fullscreen reports playback, buffering and progress for the custom scrubber", () => {
-  let tick;
-  const data = [];
-  const video = {
-    currentTime: 12,
-    duration: 80,
-    paused: false,
-    playbackRate: 1.5,
-    readyState: 4,
-    buffered: { length: 1, end: () => 42 },
-    closest: () => null,
-    getBoundingClientRect: () => ({ width: 800, height: 390, y: 0 }),
+    querySelector: () => video,
+    addEventListener: (event, handler) => (events[event] = handler),
   };
   const window = {
-    reelStage: {},
-    ReactNativeWebView: { postMessage: (m) => data.push(m) },
-  };
-  const document = {
-    querySelector: (s) => (s.includes("video") ? video : null),
-    addEventListener() {},
-    title: "Test",
+    ReactNativeWebView: { postMessage: m => messages.push(m) },
+    addEventListener: document.addEventListener,
   };
   vm.runInNewContext(monitor, {
-    window,
-    top: window,
-    document,
-    innerWidth: 800,
-    location: new URL(url),
-    setInterval: (fn) => {
-      tick = fn;
-    },
+    window, top: window, document, location: new URL(url), setInterval() {}, ...timers,
   });
-  tick();
-  assert.deepEqual(JSON.parse(data[0].slice(6)), {
-    time: 12,
-    duration: 80,
-    rate: 1.5,
-    buffer: 42,
-    captions: false,
-    waiting: false,
-  });
-  window.reelStage = null;
-  tick();
-  assert.equal(data.length, 2);
+  return { events, messages, document, window };
+}
+
+test("inline picture taps toggle controls without pausing, leaving explicit controls alone", () => {
+  let hidden = true;
+  const player = {
+    classList: { contains: name => name === "ytp-autohide" && hidden },
+    showControls() { hidden = false; },
+    hideControls() { hidden = true; },
+  };
+  const video = {
+    paused: false,
+    closest: selector => selector === "#movie_player" ? player : null,
+    matches: selector => selector.split(",").includes("video"),
+    contains: element => element === video,
+  };
+  const { events } = fullscreenFixture(video);
+  function intercepted(target) {
+    let prevented = false, stopped = false;
+    events.click({
+      target,
+      preventDefault() { prevented = true; },
+      stopImmediatePropagation() { stopped = true; },
+    });
+    assert.equal(prevented, stopped);
+    return stopped;
+  }
+  assert.equal(intercepted(video), true);
+  assert.equal(hidden, false);
+  assert.equal(intercepted(video), true);
+  assert.equal(hidden, true);
+  assert.equal(intercepted({ matches: () => false }), false);
+  video.paused = true;
+  assert.equal(intercepted(video), false);
+  video.paused = false;
+  video.controls = true;
+  assert.equal(intercepted(video), false);
+  video.controls = false;
+  events.webkitbeginfullscreen();
+  assert.equal(intercepted(video), false);
 });
-test("captions switch text tracks when no YouTube caption button is available", () => {
-  const v = { textTracks: [{ mode: "hidden" }] };
-  const document = { querySelector: () => null };
-  vm.runInNewContext(toggleCaptions, { v, document });
-  assert.equal(v.textTracks[0].mode, "showing");
-  vm.runInNewContext(toggleCaptions, { v, document });
-  assert.equal(v.textTracks[0].mode, "hidden");
+
+test("a fullscreen tap opens WebKit directly and follows native dismissal", () => {
+  let requests = 0;
+  const { events, messages } = fullscreenFixture({
+    webkitEnterFullscreen() { requests++; },
+  });
+  events.click({
+    target: { closest: selector => selector.includes(".ytp-fullscreen-button") },
+    preventDefault() {},
+    stopImmediatePropagation() {},
+  });
+  assert.equal(requests, 1);
+  assert.deepEqual(messages, ["reel:fullscreen"]);
+  events.webkitbeginfullscreen();
+  events.webkitendfullscreen();
+  assert.deepEqual(messages, ["reel:fullscreen", "reel:inline"]);
+});
+
+test("the toolbar rotates even without WebKit begin events and releases a refused request", () => {
+  for (const active of [true, false]) {
+    let check;
+    const { window, messages, events } = fullscreenFixture({
+      webkitEnterFullscreen() {},
+      webkitDisplayingFullscreen: active,
+    }, {
+      setTimeout(callback) { check = callback; return 1; },
+      clearTimeout() {},
+    });
+    window.reelFullscreen();
+    assert.deepEqual(messages, ["reel:fullscreen"]);
+    check();
+    assert.equal(messages.length, active ? 1 : 2);
+    events.webkitendfullscreen();
+    assert.deepEqual(messages, ["reel:fullscreen", "reel:inline"]);
+  }
+});
+
+test("a thrown WebKit request never rotates", () => {
+  const { window, messages } = fullscreenFixture({
+    webkitEnterFullscreen() { throw Error("unavailable"); },
+  });
+  window.reelFullscreen();
+  assert.deepEqual(messages, ["reel:no-fullscreen"]);
+});
+
+test("switching to PiP releases fullscreen exactly once", () => {
+  const video = { webkitPresentationMode: "fullscreen" };
+  const { events, messages } = fullscreenFixture(video);
+  events.webkitbeginfullscreen();
+  events.webkitpresentationmodechanged({ target: video });
+  video.webkitPresentationMode = "picture-in-picture";
+  events.webkitpresentationmodechanged({ target: video });
+  events.webkitendfullscreen();
+  assert.deepEqual(messages, ["reel:fullscreen", "reel:inline"]);
+});
+
+test("Android uses the current video and restores its original controls on exit", () => {
+  for (const controls of [false, true]) {
+    const video = { controls, requestFullscreen: async () => {} };
+    const { window, document, events, messages } = fullscreenFixture(video);
+    window.reelFullscreen();
+    assert.equal(video.controls, true);
+    document.fullscreenElement = video;
+    events.fullscreenchange();
+    document.fullscreenElement = null;
+    events.fullscreenchange();
+    assert.equal(video.controls, controls);
+    assert.deepEqual(messages, ["reel:fullscreen", "reel:inline"]);
+  }
+});
+
+test("failed requests leave controls and rotation alone", async () => {
+  const video = { controls: false, requestFullscreen: () => Promise.reject() };
+  const { window, messages } = fullscreenFixture(video);
+  window.reelFullscreen();
+  await Promise.resolve();
+  assert.equal(video.controls, false);
+  assert.deepEqual(messages, ["reel:no-fullscreen"]);
 });
 
 test("steady playback does not remeasure the page or publish an invisible timeline", () => {
@@ -241,9 +279,8 @@ test("steady playback does not remeasure the page or publish an invisible timeli
     setInterval: (fn) => (tick = fn),
   });
   tick();
-  window.reelStage = {};
+  assert.equal(events.timeupdate, undefined);
   for (let i = 0; i < 120; i++) {
-    events.timeupdate();
     tick();
   }
   assert.equal(reads, 1);

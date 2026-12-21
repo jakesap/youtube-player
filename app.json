@@ -4,7 +4,7 @@
     "slug": "reel-player",
     "version": "1.0.0",
     "orientation": "default",
-    "platforms": ["ios"],
+    "platforms": ["ios", "android"],
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
     "ios": {
