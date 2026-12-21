@@ -41,127 +41,74 @@ function setup(overrides = {}, path = "/watch") {
     calls,
     events,
     window,
-    leave: () => window.reelPiP(true),
+    enter: () => window.reelEnterPiP(),
     timeout: () => timeout(),
   };
 }
 test("PiP is confirmed only on actual presentation and duplicate requests are suppressed", () => {
-  const { video, calls, events, leave } = setup();
-  leave();
-  leave();
-  assert.deepEqual(calls, ["pip:auto requested", "picture-in-picture"]);
+  const { video, calls, events, enter } = setup();
+  enter();
+  enter();
+  assert.deepEqual(calls, ["pip:manual requested", "picture-in-picture"]);
   video.webkitPresentationMode = "picture-in-picture";
   events.webkitpresentationmodechanged();
-  leave();
+  enter();
   assert.deepEqual(calls, [
-    "pip:auto requested",
+    "pip:manual requested",
     "picture-in-picture",
-    "pip:auto entered",
+    "pip:manual entered",
   ]);
 });
-test("skip paused, ended, unready and already floating videos", () => {
-  for (const state of [
-    { paused: true },
-    { ended: true },
-    { readyState: 0 },
-    { webkitPresentationMode: "picture-in-picture" },
+test("lifecycle calls from older iOS builds cannot start PiP", () => {
+  const { window, calls } = setup();
+  window.reelPiP?.(true);
+  window.reelPiPBackground?.();
+  window.reelPiPActive?.();
+  assert.deepEqual(calls, []);
+});
+test("skip ended, already floating and non-watch videos", () => {
+  for (const player of [
+    setup({ ended: true }),
+    setup({ webkitPresentationMode: "picture-in-picture" }),
+    setup({}, "/"),
+    setup({}, "/results"),
+    setup({}, "/shorts/abc"),
   ]) {
-    const { calls, leave } = setup(state);
-    leave();
-    assert.ok(!calls.includes("picture-in-picture"));
+    player.enter();
+    assert.deepEqual(player.calls, []);
   }
 });
-test("never auto-float Shorts or feed previews", () => {
-  for (const path of ["/", "/results", "/shorts/abc"]) {
-    const { calls, leave } = setup({}, path);
-    leave();
-    assert.equal(
-      calls.includes("picture-in-picture"),
-      false,
-    );
-  }
+test("unsupported PiP reports failure to the player", () => {
+  const { calls, enter } = setup({ webkitSetPresentationMode: undefined });
+  enter();
+  assert.deepEqual(calls, ["pip:manual requested", "pip:manual unsupported", "reel:no-pip"]);
 });
-test("failed automatic requests report status, manual attempts show an alert", () => {
-  const { window, calls, leave } = setup({
-    webkitSetPresentationMode: undefined,
-  });
-  leave();
-  assert.deepEqual(calls, ["pip:auto requested", "pip:auto unsupported"]);
-  window.reelPiP(false);
-  assert.equal(calls.at(-1), "reel:no-pip");
-});
-test("silent refusal permits a retry", () => {
-  const { calls, leave, timeout, window } = setup();
-  leave();
+test("silent refusal permits another manual request", () => {
+  const { calls, enter, timeout } = setup();
+  enter();
   timeout();
-  assert.equal(calls.at(-1), "pip:auto not confirmed");
-  // The next attempt starts with a new active session.
-  window.reelPiPActive();
-  leave();
+  assert.deepEqual(calls.slice(-2), ["pip:manual not confirmed", "reel:no-pip"]);
+  enter();
   assert.equal(calls.at(-1), "picture-in-picture");
 });
-test("closing a manual window cannot leave stale success on a paused automatic attempt", () => {
-  const { video, window, calls, events, leave } = setup();
-  window.reelPiP(false);
+test("closing PiP permits another request even when paused", () => {
+  const { video, calls, events, enter } = setup();
+  enter();
   video.webkitPresentationMode = "picture-in-picture";
   events.webkitpresentationmodechanged();
   video.webkitPresentationMode = "inline";
   events.webkitpresentationmodechanged();
   assert.equal(calls.at(-1), "pip:manual closed");
   video.paused = true;
-  leave();
-  assert.equal(calls.at(-1), "pip:auto paused before request");
-});
-test("an interruption during app switch gets one recovery, a dismissed window gets none", () => {
-  let plays = 0;
-  const { video, window, leave, events } = setup({
-    play() {
-      plays++;
-      return Promise.resolve();
-    },
-  });
-  leave();
-  video.paused = true;
-  window.reelPiPBackground();
-  events.pause({ type: "pause" });
-  assert.equal(plays, 1);
-  events.leavepictureinpicture({ type: "leavepictureinpicture" });
-  window.reelPiPBackground();
-  assert.equal(plays, 1);
-});
-test("a rejected standard PiP promise falls back to the manual WebKit path", async () => {
-  const { leave, calls } = setup({
-    requestPictureInPicture: () => Promise.reject(new Error("blocked")),
-  });
-  leave();
-  await Promise.resolve();
+  enter();
   assert.equal(calls.at(-1), "picture-in-picture");
 });
-test("retry once after a window is lost during the Home animation", () => {
-  let resumes = 0;
-  const { window, events, video, calls, leave } = setup({
-    isConnected: true,
-    play() {
-      resumes++;
-      return Promise.resolve();
-    },
+test("standard PiP remains available without the WebKit method", async () => {
+  const { enter, calls } = setup({
+    webkitSetPresentationMode: undefined,
+    requestPictureInPicture: () => Promise.reject(new Error("blocked")),
   });
-  leave();
-  video.webkitPresentationMode = "picture-in-picture";
-  events.webkitpresentationmodechanged();
-  video.paused = true;
-  video.webkitPresentationMode = "inline";
-  events.webkitpresentationmodechanged();
-  assert.equal(calls.at(-1), "pip:auto closed during swipe");
-  window.reelPiPBackground();
-  window.reelPiPBackground();
-  assert.equal(calls.filter((x) => x === "picture-in-picture").length, 2);
-  assert.equal(resumes, 1);
-  video.webkitPresentationMode = "picture-in-picture";
-  events.webkitpresentationmodechanged();
-  video.webkitPresentationMode = "inline";
-  events.webkitpresentationmodechanged();
-  assert.equal(calls.at(-1), "pip:auto closed");
-  window.reelPiPBackground();
-  assert.equal(calls.filter((x) => x === "picture-in-picture").length, 2);
+  enter();
+  await Promise.resolve();
+  assert.equal(calls.at(-1), "reel:no-pip");
 });

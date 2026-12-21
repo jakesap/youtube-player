@@ -18,29 +18,7 @@ diff --git a/node_modules/react-native-webview/apple/RNCWebViewImpl.m b/node_mod
  #if !TARGET_OS_OSX
    UIStatusBarStyle _savedStatusBarStyle;
  #endif // !TARGET_OS_OSX
-@@ -212,6 +215,21 @@
-                                               name:UIApplicationDidBecomeActiveNotification
-                                             object:nil];
- 
-+  [[NSNotificationCenter defaultCenter] addObserver:self
-+                                          selector:@selector(reelDidEnterBackground)
-+                                              name:UIApplicationDidEnterBackgroundNotification
-+                                            object:nil];
-+  if (@available(iOS 13.0, *)) {
-+    [[NSNotificationCenter defaultCenter] addObserver:self
-+                                             selector:@selector(reelSceneBackground:)
-+                                                 name:UISceneDidEnterBackgroundNotification
-+                                               object:nil];
-+    [[NSNotificationCenter defaultCenter] addObserver:self
-+                                             selector:@selector(reelSceneDeactivating:)
-+                                                 name:UISceneWillDeactivateNotification
-+                                               object:nil];
-+  }
-+
-   [[NSNotificationCenter defaultCenter]addObserver:self
-                                           selector:@selector(appWillResignActive)
-                                               name:UIApplicationWillResignActiveNotification
-@@ -796,6 +814,19 @@
+@@ -796,6 +799,19 @@
        _onLoadingFinish(event);
      }
    } else if ([message.name isEqualToString:MessageHandlerName]) {
@@ -50,7 +28,7 @@ diff --git a/node_modules/react-native-webview/apple/RNCWebViewImpl.m b/node_mod
 +        [message.body isEqualToString:@"reel:audible"] &&
 +        [message.frameInfo.securityOrigin.host hasSuffix:@".youtube.com"]) {
 +      // expo-video cannot see WKWebView playback when selecting an audio policy.
-+      // Activate while audible playback is in the foreground, before the swipe.
++      // Activate the session for audible watch videos.
 +      AVAudioSession *audio = AVAudioSession.sharedInstance;
 +      [audio setCategory:AVAudioSessionCategoryPlayback mode:AVAudioSessionModeMoviePlayback options:0 error:nil];
 +      [audio setActive:YES error:nil];
@@ -60,7 +38,7 @@ diff --git a/node_modules/react-native-webview/apple/RNCWebViewImpl.m b/node_mod
      if (_onMessage) {
        NSMutableDictionary<NSString *, id> *event = [self baseEvent];
        [event addEntriesFromDictionary: @{@"data": message.body}];
-@@ -849,6 +880,32 @@
+@@ -849,6 +865,32 @@
  
  - (void)visitSource
  {
@@ -93,46 +71,3 @@ diff --git a/node_modules/react-native-webview/apple/RNCWebViewImpl.m b/node_mod
    // Check for a static html source first
    NSString *html = [RCTConvert NSString:_source[@"html"]];
    if (html) {
-@@ -1561,8 +1618,30 @@
-   [self evaluateJS: @"document.getElementById('wkwebviewAudio').src=null;true" thenCall: nil];
- }
- 
-+-(void)reelSceneDeactivating:(NSNotification *)note API_AVAILABLE(ios(13.0))
-+{
-+  if (_webView.window.windowScene == note.object && _allowsPictureInPictureMediaPlayback) {
-+    [_webView evaluateJavaScript:@"window.reelPiP?.(true);true;" completionHandler:nil];
-+  }
-+}
-+
-+-(void)reelSceneBackground:(NSNotification *)note API_AVAILABLE(ios(13.0))
-+{
-+  if (_webView.window.windowScene == note.object) [self reelDidEnterBackground];
-+}
-+
-+-(void)reelDidEnterBackground
-+{
-+  if (_webView.window && _allowsPictureInPictureMediaPlayback) {
-+    [_webView evaluateJavaScript:@"window.reelPiPBackground?.();true;" completionHandler:nil];
-+  }
-+}
-+
- -(void)appDidBecomeActive
- {
-+  if (_allowsPictureInPictureMediaPlayback) {
-+    [_webView evaluateJavaScript:@"window.reelPiPActive?.();true;" completionHandler:nil];
-+  }
-   if (_ignoreSilentHardwareSwitch) {
-     [self forceIgnoreSilentHardwareSwitch:false];
-   }
-@@ -1570,6 +1649,11 @@
- 
- -(void)appWillResignActive
- {
-+  // Ask the playing document directly, before WebKit suspends media.
-+  // Waiting for the notification to round-trip through React Native can miss it.
-+  if (_webView.window && _allowsPictureInPictureMediaPlayback) {
-+    [_webView evaluateJavaScript:@"window.reelPiP?.(true);true;" completionHandler:nil];
-+  }
-   if (_ignoreSilentHardwareSwitch) {
-     [self disableIgnoreSilentSwitch];
-   }
