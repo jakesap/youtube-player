@@ -116,6 +116,53 @@ for (const hlsManifestUrl of [undefined, "https://manifest.googlevideo.com/maste
   });
 }
 
+test("inline picture taps toggle controls without pausing, leaving explicit controls alone", () => {
+  let hidden = true;
+  const player = {
+    classList: { contains: name => name === "ytp-autohide" && hidden },
+    showControls() { hidden = false; },
+    hideControls() { hidden = true; },
+  };
+  const video = {
+    paused: false,
+    closest: selector => selector === "#movie_player" ? player : null,
+    matches: selector => selector.split(",").includes("video"),
+    contains: element => element === video,
+  };
+  const events = {};
+  const document = {
+    querySelector: () => video,
+    addEventListener: (name, handler) => (events[name] = handler),
+  };
+  const window = {};
+  vm.runInNewContext(monitor, {
+    window, top: window, document, location: new URL(url), setInterval() {},
+  });
+  function intercepted(target) {
+    let prevented = false, stopped = false;
+    events.click({
+      target,
+      preventDefault() { prevented = true; },
+      stopImmediatePropagation() { stopped = true; },
+    });
+    assert.equal(prevented, stopped);
+    return stopped;
+  }
+  assert.equal(intercepted(video), true);
+  assert.equal(hidden, false);
+  assert.equal(intercepted(video), true);
+  assert.equal(hidden, true);
+  assert.equal(intercepted({ matches: () => false }), false);
+  video.paused = true;
+  assert.equal(intercepted(video), false);
+  video.paused = false;
+  video.controls = true;
+  assert.equal(intercepted(video), false);
+  video.controls = false;
+  window.reelStage = true;
+  assert.equal(intercepted(video), false);
+});
+
 test("quality reports decoded dimensions and only contiguous buffer ahead", () => {
   const v = {
     videoWidth: 1280, videoHeight: 720, currentTime: 12,
