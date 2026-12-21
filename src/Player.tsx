@@ -97,7 +97,7 @@ export function Player({
     web.current?.injectJavaScript(exitWebFullscreen);
   }
   const captions = () => run(toggleCaptions);
-  const pip = () => run("window.reelPiP?.(false)");
+  const pip = () => run("window.reelEnterPiP?.()");
   function message(data: string) {
     if (data === "reel:expand") {
       fullscreen();
